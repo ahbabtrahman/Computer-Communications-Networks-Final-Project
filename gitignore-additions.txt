@@ -1,0 +1,7 @@
+
+# --- project-specific (append to the existing .gitignore) ---
+downloads/
+shared/
+*.chunk
+*.part
+.vscode/
