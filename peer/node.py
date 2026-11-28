@@ -204,3 +204,151 @@ class PeerNode:
             except TrackerError as e:  # e.g. nobody has re-published the file yet
                 log.info("HAVE for %s not accepted: %s", file_id[:12], e)
 
+
+# ---- command line: python -m peer.node ----
+
+def parse_address(text: str, default_port: int = P.DEFAULT_TRACKER_PORT) -> tuple[str, int]:
+    """"host:port" or "host" -> (host, port)."""
+    host, sep, port = text.rpartition(":")
+    if not sep:
+        return text, default_port
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"invalid address {text!r}; expected host:port")
+    return host, int(port)
+
+
+def parse_indices(text: str) -> list[int]:
+    """"1,3, 5" -> [1, 3, 5]."""
+    try:
+        return [int(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise ValueError(f"invalid chunk list {text!r}; expected e.g. 1,3,5") from None
+
+
+def resolve_file_id(files: list[dict], prefix: str) -> dict:
+    """Find the tracker file whose file_id starts with prefix (must be unique)."""
+    prefix = prefix.lower()
+    matches = [f for f in files if f["file_id"].startswith(prefix)]
+    if not matches:
+        raise ValueError(f"no file on the tracker matches {prefix!r}")
+    if len(matches) > 1:
+        raise ValueError(f"{prefix!r} matches {len(matches)} files; use more characters")
+    return matches[0]
+
+
+def format_event(event: dict) -> str | None:
+    """One readable line for a progress event, or None to stay quiet."""
+    kind = event.get("event")
+    if kind == "start":
+        return (f"downloading {event['name']} ({event['size']} bytes, "
+                f"{event['num_chunks']} chunks, {event['held']} already held)")
+    if kind == "chunk_ok":
+        return (f"[{event['held']:>4}/{event['num_chunks']}] chunk {event['index']} "
+                f"from {event['peer']}")
+    if kind == "chunk_failed":
+        return f"       chunk {event['index']} from {event['peer']} FAILED ({event['reason']})"
+    if kind == "served":
+        return f"served chunk {event['index']} to {event['peer']}"
+    if kind == "complete":
+        return f"download complete: {event['path']}"
+    return None
+
+
+def _print_event(event: dict) -> None:
+    line = format_event(event)
+    if line:
+        print(line, flush=True)
+
+
+def _print_files(files: list[dict]) -> None:
+    if not files:
+        print("no files on the tracker")
+        return
+    print(f"{'file_id':<16}  {'size':>12}  {'chunks':>6}  {'peers':>5}  {'seeders':>7}  name")
+    for f in files:
+        print(f"{f['file_id'][:16]}  {f['size']:>12}  {f['num_chunks']:>6}  "
+              f"{f['peers']:>5}  {f['seeders']:>7}  {f['name']}")
+
+
+def main(argv: list[str] | None = None, stop: threading.Event | None = None) -> int:
+    """Run a peer from the command line. Returns the process exit code.
+
+    stop: optional event that ends seeding mode (used by tests); Ctrl+C also works.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="python -m peer.node",
+        description="Run a P2P file-sharing peer: share files, download files, and serve "
+                    "chunks to other peers until stopped with Ctrl+C.")
+    parser.add_argument("--tracker", default=f"127.0.0.1:{P.DEFAULT_TRACKER_PORT}",
+                        help="tracker address host:port (default %(default)s)")
+    parser.add_argument("--host", default="0.0.0.0", help="address to listen on")
+    parser.add_argument("--port", type=int, default=0,
+                        help="chunk-server port (default: any free port)")
+    parser.add_argument("--advertise-host",
+                        help="address other peers should use to reach this peer")
+    parser.add_argument("--peer-id", help="peer name shown to others (default: random)")
+    parser.add_argument("--download-dir", default="downloads",
+                        help="where downloads are saved (default %(default)s)")
+    parser.add_argument("--share", action="append", default=[], metavar="PATH",
+                        help="share a local file (repeatable)")
+    parser.add_argument("--download", action="append", default=[], metavar="FILE_ID",
+                        help="download a file by id or unique id prefix (repeatable)")
+    parser.add_argument("--list", action="store_true", help="list files on the tracker")
+    parser.add_argument("--workers", type=int, default=4,
+                        help="parallel chunk downloads (default %(default)s)")
+    parser.add_argument("--corrupt", default="", metavar="1,3,5",
+                        help="DEMO ONLY: serve these chunk indices corrupted")
+    parser.add_argument("--exit", action="store_true",
+                        help="exit after sharing/downloading instead of seeding")
+    parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
+                        format="%(asctime)s %(name)s %(levelname)s: %(message)s")
+    try:
+        tracker = parse_address(args.tracker)
+        corrupt = parse_indices(args.corrupt)
+    except ValueError as e:
+        parser.error(str(e))
+
+    from peer.client import DownloadError
+
+    node = PeerNode(tracker, peer_id=args.peer_id, host=args.host, port=args.port,
+                    advertise_host=args.advertise_host, download_dir=args.download_dir,
+                    on_event=_print_event, corrupt_chunks=corrupt)
+    try:
+        port = node.start()
+        print(f"peer {node.peer_id} listening on port {port}, tracker {tracker[0]}:{tracker[1]}")
+        if corrupt:
+            print(f"WARNING: serving chunks {corrupt} corrupted (demo mode)")
+
+        for path in args.share:
+            meta = node.share(path)
+            print(f"sharing {meta.name}: file_id {meta.file_id} ({meta.num_chunks} chunks)")
+        if args.list:
+            _print_files(node.list_files())
+        for prefix in args.download:
+            info = resolve_file_id(node.list_files(), prefix)
+            node.download(info["file_id"], workers=args.workers)
+
+        if args.exit or not (args.share or args.download):
+            return 0
+        print("seeding; press Ctrl+C to stop")
+        stop = stop or threading.Event()
+        while not stop.wait(0.5):  # short waits so Ctrl+C is noticed on Windows
+            pass
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except (TrackerError, DownloadError, OSError, ValueError) as e:
+        print(f"error: {e}")
+        return 1
+    finally:
+        node.stop()
+        print("peer stopped")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
