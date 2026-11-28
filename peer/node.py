@@ -86,11 +86,13 @@ class PeerNode:
         return self.port
 
     def stop(self) -> None:
-        """Stop heartbeats, unregister (best effort) and stop serving."""
+        """Stop heartbeats, unregister (best effort) and stop serving.
+        Does nothing if the node is not running (never started, or already stopped)."""
+        if self._heartbeat_thread is None:
+            return
         self._stopping.set()
-        if self._heartbeat_thread is not None:
-            self._heartbeat_thread.join()
-            self._heartbeat_thread = None
+        self._heartbeat_thread.join()
+        self._heartbeat_thread = None
         try:
             self.tracker_request({"type": P.UNREGISTER, "peer_id": self.peer_id})
         except TrackerError as e:
@@ -201,3 +203,4 @@ class PeerNode:
                                       "file_id": file_id, "chunks": chunks})
             except TrackerError as e:  # e.g. nobody has re-published the file yet
                 log.info("HAVE for %s not accepted: %s", file_id[:12], e)
+

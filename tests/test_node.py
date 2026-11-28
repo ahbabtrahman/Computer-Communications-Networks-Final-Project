@@ -72,6 +72,14 @@ class LifecycleTests(NodeTestCase):
         with self.assertRaises(OSError):
             P.request("127.0.0.1", n.port, {"type": P.GET_BITFIELD, "file_id": "x"}, timeout=1)
 
+    def test_stop_is_safe_when_not_running(self):
+        n = self.node("a", start=False)
+        n.stop()  # never started: nothing to do
+        n.start()
+        n.stop()
+        n.stop()  # already stopped: nothing to do
+        self.assertNotIn("a", self.tracker.peers)
+
     def test_stop_survives_tracker_gone(self):
         n = self.node("a", start=False)
         n.start()
