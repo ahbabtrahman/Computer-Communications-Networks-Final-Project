@@ -3,18 +3,22 @@
 PeerNode ties the pieces together:
   - ChunkStore (peer/chunker.py) holds the chunks this peer has;
   - ChunkServer (peer/server.py) serves them to other peers;
-  - the tracker is told who we are (REGISTER) and when we leave (UNREGISTER).
+  - Downloader (peer/client.py) fetches files from other peers;
+  - the tracker is told who we are (REGISTER), what we share (PUBLISH) and
+    when we leave (UNREGISTER).
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from pathlib import Path
 from typing import Callable, Iterable
 
 from common import protocol as P
-from peer.chunker import ChunkStore
+from peer.chunker import ChunkStore, FileMeta
+from peer.client import Downloader
 from peer.server import ChunkServer
 
 log = logging.getLogger("peer.node")
@@ -54,6 +58,9 @@ class PeerNode:
                                   corrupt_chunks=corrupt_chunks)
         self.port: int | None = None
         self.heartbeat_interval: float | None = None
+        self._lock = threading.Lock()
+        self._published: dict[str, FileMeta] = {}  # files we seed, by file_id
+        self._downloads: set[Downloader] = set()
 
     # ---- lifecycle ----
 
@@ -82,6 +89,43 @@ class PeerNode:
 
     def __exit__(self, *exc) -> None:
         self.stop()
+
+    # ---- sharing and downloading ----
+
+    def share(self, path: str | Path, chunk_size: int = P.DEFAULT_CHUNK_SIZE) -> FileMeta:
+        """Chunk a local file and PUBLISH it. We become its seeder."""
+        meta = self.store.add_seed_file(path, chunk_size)
+        self.tracker_request({"type": P.PUBLISH, "peer_id": self.peer_id, **meta.to_dict()})
+        with self._lock:
+            self._published[meta.file_id] = meta
+        log.info("sharing %s as %s", meta.name, meta.file_id)
+        return meta
+
+    def list_files(self) -> list[dict]:
+        """Files known to the tracker (LIST_FILES entries)."""
+        return self.tracker_request({"type": P.LIST_FILES}).get("files", [])
+
+    def download(self, file_id: str, out_path: str | Path | None = None,
+                 workers: int = 4, **downloader_kwargs) -> Path:
+        """Download a file (blocking). While it runs and afterwards, the chunks we
+        hold are served to other peers. Raises DownloadError on failure."""
+        dl = Downloader(self.store, self.tracker, peer_id=self.peer_id,
+                        on_event=self.on_event, workers=workers,
+                        request_timeout=self.request_timeout, **downloader_kwargs)
+        with self._lock:
+            self._downloads.add(dl)
+        try:
+            return dl.download(file_id, out_path)
+        finally:
+            with self._lock:
+                self._downloads.discard(dl)
+
+    def cancel_downloads(self) -> None:
+        """Cancel every running download(); each raises DownloadError("cancelled")."""
+        with self._lock:
+            running = list(self._downloads)
+        for dl in running:
+            dl.cancel()
 
     # ---- tracker ----
 
