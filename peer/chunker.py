@@ -121,6 +121,7 @@ class _Entry:
     meta: FileMeta
     seed_path: Path | None = None       # original file, when we are the seeder
     held: set[int] = field(default_factory=set)
+    writing: set[int] = field(default_factory=set)  # chunks being saved right now
 
 
 class ChunkStore:
@@ -198,30 +199,45 @@ class ChunkStore:
     def store_chunk(self, file_id: str, index: int, data: bytes) -> bool:
         """Verify and save a downloaded chunk.
 
-        Returns True if the chunk is new, False if it was already held.
+        Returns True if this call saved the chunk, False if it was already held
+        or another thread is saving the same (verified) chunk right now.
         Raises ChunkHashError if the data does not match the expected hash;
         nothing is saved in that case.
+
+        Each chunk file is written at most once. Windows refuses to replace a
+        file that another thread is replacing or reading ("Access is denied"),
+        so concurrent writers of one chunk must not race on the same path.
         """
         with self._lock:
             entry = self._entry_locked(file_id)
             meta = entry.meta
-            if not 0 <= index < meta.num_chunks:
-                raise IndexError(f"chunk index {index} out of range [0, {meta.num_chunks})")
-            if index in entry.held:
-                return False
+        if not 0 <= index < meta.num_chunks:
+            raise IndexError(f"chunk index {index} out of range [0, {meta.num_chunks})")
+        # Verify before claiming the chunk, so bad data never blocks a good copy.
         if sha256_hex(data) != meta.chunk_hashes[index]:
             raise ChunkHashError(f"chunk {index} of {file_id[:12]} failed its SHA-256 check")
 
+        with self._lock:
+            if index in entry.held or index in entry.writing:
+                return False
+            entry.writing.add(index)
+
         path = self._chunk_path(file_id, index)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.part")
-        tmp.write_bytes(data)
-        os.replace(tmp, path)  # atomic: a reader never sees half a chunk
+        tmp = path.with_name(path.name + ".part")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(data)
+            os.replace(tmp, path)  # atomic: a reader never sees half a chunk
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            with self._lock:
+                entry.writing.discard(index)
+            raise
 
         with self._lock:
-            new = index not in entry.held
+            entry.writing.discard(index)
             entry.held.add(index)
-        return new
+        return True
 
     def assemble(self, file_id: str, out_path: str | os.PathLike) -> Path:
         """Join all chunks into out_path and check the whole-file SHA-256.

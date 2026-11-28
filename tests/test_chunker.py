@@ -201,11 +201,14 @@ class DownloadStoreTests(TempDirTest):
         self.assertFalse((self.dir / "copy.bin.part").exists())
 
     def test_concurrent_stores(self):
-        errors = []
+        errors, saved = [], []
+        start = threading.Barrier(16)
 
         def worker(i):
             try:
-                self.store.store_chunk(self.fid, i, self.chunk(i))
+                start.wait()  # release all threads at once to maximise overlap
+                if self.store.store_chunk(self.fid, i, self.chunk(i)):
+                    saved.append(i)
             except Exception as e:  # pragma: no cover - reported below
                 errors.append(e)
 
@@ -215,7 +218,10 @@ class DownloadStoreTests(TempDirTest):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
+        self.assertEqual(sorted(saved), [0, 1, 2, 3])  # each chunk saved exactly once
         self.assertTrue(self.store.is_complete(self.fid))
+        for i in range(4):
+            self.assertEqual(self.store.read_chunk(self.fid, i), self.chunk(i))
         leftovers = [p for p in os.listdir(self.dir / "downloads" / self.fid)
                      if p.endswith(".part")]
         self.assertEqual(leftovers, [])
