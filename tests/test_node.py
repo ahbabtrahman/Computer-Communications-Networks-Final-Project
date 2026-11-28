@@ -1,5 +1,6 @@
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -127,6 +128,58 @@ class SharingTests(NodeTestCase):
         threading.Timer(0.5, leech.cancel_downloads).start()
         with self.assertRaisesRegex(DownloadError, "cancelled"):
             leech.download(meta.file_id, stall_timeout=30.0)
+
+
+def wait_until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class HeartbeatTests(NodeTestCase):
+    def setUp(self):
+        super().setUp()
+        # A fresh tracker with a short timeout: peers are dropped after 0.6 s of silence.
+        self.tracker.stop()
+        self.tracker = Tracker("127.0.0.1", 0, peer_timeout=0.6)
+        self.tracker_addr = ("127.0.0.1", self.tracker.start())
+
+    def test_uses_tracker_interval(self):
+        n = self.node("a")
+        self.assertAlmostEqual(n.heartbeat_interval, 0.2)
+
+    def test_heartbeats_keep_peer_registered(self):
+        self.node("a")
+        time.sleep(1.5)  # well past peer_timeout
+        self.assertIn("a", self.tracker.peers)
+
+    def test_peer_without_heartbeats_is_dropped(self):
+        self.node("a", heartbeat_interval=60)  # effectively silent
+        self.assertTrue(wait_until(lambda: "a" not in self.tracker.peers))
+
+    def test_reregisters_and_republishes_when_forgotten(self):
+        src = self.dir / "f.bin"
+        src.write_bytes(bytes(range(256)) * 10)
+        n = self.node("a")
+        meta = n.share(src, chunk_size=1000)
+        with self.tracker._lock:  # simulate a tracker that lost its state
+            self.tracker.peers.clear()
+            self.tracker.files.clear()
+            self.tracker.availability.clear()
+        with self.assertLogs("peer.node", "WARNING"):
+            self.assertTrue(wait_until(lambda: "a" in self.tracker.peers
+                                       and meta.file_id in self.tracker.files))
+        self.assertEqual(self.tracker.availability[meta.file_id]["a"], {0, 1, 2})
+
+    def test_stop_ends_heartbeat_thread(self):
+        n = self.node("a")
+        thread = n._heartbeat_thread
+        n.stop()
+        self.nodes.remove(n)
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":

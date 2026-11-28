@@ -38,7 +38,8 @@ class PeerNode:
                  download_dir: str | Path = "downloads",
                  on_event: Callable[[dict], None] | None = None,
                  corrupt_chunks: Iterable[int] = (),
-                 request_timeout: float = P.DEFAULT_TIMEOUT):
+                 request_timeout: float = P.DEFAULT_TIMEOUT,
+                 heartbeat_interval: float | None = None):
         """
         tracker: (host, port) of the tracker.
         host, port: where our chunk server listens (port 0 = any free port).
@@ -47,6 +48,8 @@ class PeerNode:
         on_event: optional callback for the GUI; receives chunk-server and download
             events on worker threads (see peer/server.py and peer/client.py).
         corrupt_chunks: chunk indices the server corrupts on purpose (demo only).
+        heartbeat_interval: seconds between HEARTBEATs. None = use the interval the
+            tracker returns from REGISTER.
         """
         self.tracker = tracker
         self.peer_id = peer_id or f"peer-{uuid.uuid4().hex[:8]}"
@@ -57,7 +60,10 @@ class PeerNode:
         self.server = ChunkServer(self.store, host, port, on_event=on_event,
                                   corrupt_chunks=corrupt_chunks)
         self.port: int | None = None
-        self.heartbeat_interval: float | None = None
+        self.heartbeat_interval: float | None = heartbeat_interval
+        self._heartbeat_override = heartbeat_interval is not None
+        self._stopping = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._published: dict[str, FileMeta] = {}  # files we seed, by file_id
         self._downloads: set[Downloader] = set()
@@ -72,15 +78,24 @@ class PeerNode:
         except Exception:
             self.server.stop()
             raise
+        self._stopping.clear()
+        self._heartbeat_thread = threading.Thread(target=self._heartbeat_loop,
+                                                  name=f"{self.peer_id}-heartbeat", daemon=True)
+        self._heartbeat_thread.start()
         log.info("%s serving on port %d", self.peer_id, self.port)
         return self.port
 
     def stop(self) -> None:
-        """Unregister (best effort) and stop serving."""
+        """Stop heartbeats, unregister (best effort) and stop serving."""
+        self._stopping.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join()
+            self._heartbeat_thread = None
         try:
             self.tracker_request({"type": P.UNREGISTER, "peer_id": self.peer_id})
         except TrackerError as e:
-            log.warning("UNREGISTER failed: %s", e)
+            if e.code != P.E_UNKNOWN_PEER:  # already forgotten = already unregistered
+                log.warning("UNREGISTER failed: %s", e)
         self.server.stop()
 
     def __enter__(self) -> PeerNode:
@@ -146,4 +161,43 @@ class PeerNode:
         if self.advertise_host:
             msg["host"] = self.advertise_host
         reply = self.tracker_request(msg)
-        self.heartbeat_interval = float(reply.get("heartbeat_interval", 10.0))
+        if not self._heartbeat_override:
+            self.heartbeat_interval = float(reply.get("heartbeat_interval", 10.0))
+
+    def _heartbeat_loop(self) -> None:
+        """Keep the tracker from timing us out. If the tracker has forgotten us
+        (it restarted, or we were silent too long), register again and re-announce."""
+        while not self._stopping.wait(self.heartbeat_interval):
+            try:
+                self.tracker_request({"type": P.HEARTBEAT, "peer_id": self.peer_id})
+            except TrackerError as e:
+                if e.code != P.E_UNKNOWN_PEER:
+                    log.warning("heartbeat failed: %s", e)
+                    continue
+                log.warning("tracker forgot %s; registering again", self.peer_id)
+                try:
+                    self._register()
+                    self._reannounce()
+                except TrackerError as e2:
+                    log.warning("re-register failed: %s", e2)
+
+    def _reannounce(self) -> None:
+        """Tell the tracker again what we hold: complete files via PUBLISH (which also
+        restores their metadata if the tracker lost it), partial ones via HAVE."""
+        partial = []
+        for file_id in self.store.file_ids():
+            meta = self.store.meta(file_id)
+            if self.store.is_complete(file_id):
+                self.tracker_request({"type": P.PUBLISH, "peer_id": self.peer_id,
+                                      **meta.to_dict()})
+            else:
+                partial.append(file_id)
+        for file_id in partial:
+            chunks = self.store.chunk_indices(file_id)
+            if not chunks:
+                continue
+            try:
+                self.tracker_request({"type": P.HAVE, "peer_id": self.peer_id,
+                                      "file_id": file_id, "chunks": chunks})
+            except TrackerError as e:  # e.g. nobody has re-published the file yet
+                log.info("HAVE for %s not accepted: %s", file_id[:12], e)
