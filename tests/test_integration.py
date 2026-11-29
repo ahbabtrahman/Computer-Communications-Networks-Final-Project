@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 
 from common import protocol as P
+from peer.node import PeerNode
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHUNK = P.DEFAULT_CHUNK_SIZE
@@ -191,6 +192,103 @@ class CorruptedChunkTests(IntegrationTestCase):
         self.assertEqual((self.dir / "leech" / "video.mp4").read_bytes(), src.read_bytes())
         sources = re.findall(r"chunk (\d+) from (\S+)$", p.output, re.M)
         self.assertNotIn(("0", "liar"), sources)
+
+
+class PeerDisconnectTests(IntegrationTestCase):
+    """A seeder process is killed part-way through a download.
+
+    The downloader runs in this test process so the kill can happen at an exact
+    point: with one worker, nothing else is fetched while on_event runs.
+    """
+
+    def downloader(self, on_event) -> PeerNode:
+        node = PeerNode(self.tracker_addr, peer_id="leech", host="127.0.0.1",
+                        download_dir=self.dir / "leech", on_event=on_event,
+                        request_timeout=2.0)
+        node.start()
+        self.addCleanup(node.stop)
+        return node
+
+    def test_seeder_killed_mid_transfer_other_seeder_finishes(self):
+        src = self.make_file("talk.mp4", 12 * CHUNK)
+        seeders = {}
+        for name in ("a", "b"):
+            seeders[name], file_id = self.seeder(name, src)
+        events = []
+
+        def on_event(e):
+            events.append(e)
+            if e["event"] == "chunk_ok" and e["held"] == 3:
+                seeders[e["peer"]].kill()  # the peer we are downloading from right now
+                events.append({"event": "killed", "peer": e["peer"]})
+
+        path = self.downloader(on_event).download(file_id, workers=1, refresh_interval=0.5)
+
+        self.assertEqual(path.read_bytes(), src.read_bytes())
+        [kill] = [i for i, e in enumerate(events) if e["event"] == "killed"]
+        victim = events[kill]["peer"]
+        survivor = "b" if victim == "a" else "a"
+        later = [e["peer"] for e in events[kill:] if e["event"] == "chunk_ok"]
+        self.assertEqual(later, [survivor] * 9)  # every remaining chunk
+        # The tracker still lists the dead peer (no UNREGISTER), so any attempt
+        # on it must have failed as "down", never produced data.
+        for e in events[kill:]:
+            if e["event"] == "chunk_failed":
+                self.assertEqual((e["peer"], e["reason"]), (victim, "down"))
+
+    def test_only_seeder_killed_then_new_seeder_joins(self):
+        src = self.make_file("talk.mp4", 10 * CHUNK)
+        first, file_id = self.seeder("first", src)
+        events = []
+
+        def on_event(e):
+            events.append(e)
+            if e["event"] == "chunk_ok" and e["held"] == 4:
+                first.kill()
+                events.append({"event": "killed"})
+                self.seeder("second", src)  # a replacement comes online
+
+        path = self.downloader(on_event).download(file_id, workers=1, refresh_interval=0.5)
+
+        self.assertEqual(path.read_bytes(), src.read_bytes())
+        oks = [e["peer"] for e in events if e["event"] == "chunk_ok"]
+        self.assertEqual(oks, ["first"] * 4 + ["second"] * 6)
+
+
+class TrackerReapingTests(IntegrationTestCase):
+    peer_timeout = 1.5  # peers heartbeat every 0.5 s
+
+    def peer_ids(self, file_id):
+        reply = self.tracker_request({"type": P.GET_PEERS, "file_id": file_id})
+        return {p["peer_id"] for p in reply["peers"]}
+
+    def test_killed_peer_is_dropped_live_peer_is_kept(self):
+        src = self.make_file("a.bin", 2 * CHUNK)
+        dead, file_id = self.seeder("dead", src)
+        self.seeder("alive", src)
+        self.assertEqual(self.peer_ids(file_id), {"dead", "alive"})
+
+        dead.kill()
+        deadline = time.monotonic() + 10
+        while "dead" in self.peer_ids(file_id):
+            self.assertLess(time.monotonic(), deadline, "tracker never dropped the dead peer")
+            time.sleep(0.2)
+        self.tracker.wait_for(r"peer dead timed out")
+        time.sleep(2 * self.peer_timeout)  # well past the timeout
+        self.assertEqual(self.peer_ids(file_id), {"alive"})  # heartbeats kept it
+
+    def test_file_shows_no_peers_when_its_last_holder_dies(self):
+        # The file's metadata stays on the tracker (a seeder may come back), but
+        # it is listed with nobody to download from.
+        src = self.make_file("a.bin", CHUNK)
+        p, file_id = self.seeder("only", src)
+        p.kill()
+        deadline = time.monotonic() + 10
+        while self.peer_ids(file_id):
+            self.assertLess(time.monotonic(), deadline, "dead peer still listed")
+            time.sleep(0.2)
+        [entry] = self.tracker_request({"type": P.LIST_FILES})["files"]
+        self.assertEqual((entry["file_id"], entry["peers"], entry["seeders"]), (file_id, 0, 0))
 
 
 if __name__ == "__main__":
