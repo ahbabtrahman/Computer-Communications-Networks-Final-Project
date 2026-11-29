@@ -138,7 +138,8 @@ class DownloadTests(Swarm):
 
     def test_resumes_partial_download(self):
         server = self.add_seeder("seed")
-        dl, store = self.downloader("leech")
+        events = []
+        dl, store = self.downloader("leech", events)
         meta = chunk_file(self.src, CHUNK)
         store.add_download(meta)
         for i in range(0, NUM_CHUNKS, 2):  # already have the even chunks
@@ -146,6 +147,8 @@ class DownloadTests(Swarm):
         out = dl.download(self.file_id, self.dir / "out.bin")
         self.assertEqual(out.read_bytes(), self.data)
         self.assertEqual(server.chunks_served, NUM_CHUNKS // 2)
+        self.assertEqual(events[0]["have"], list(range(0, NUM_CHUNKS, 2)))
+        self.assertEqual(events[0]["held"], NUM_CHUNKS // 2)
 
     def test_downloader_becomes_seeder(self):
         first = self.add_seeder("seed")
