@@ -38,8 +38,19 @@ class ThreadedServer:
     def start(self) -> int:
         """Bind, listen and start accepting in the background. Returns the bound port."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((self.host, self.port))
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            # Windows: SO_REUSEADDR there would let a second server bind the same
+            # port silently and steal connections; this makes it fail instead.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # POSIX: allows a quick restart on the same port (TIME_WAIT) while a
+            # port that is actively listening still cannot be bound twice.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((self.host, self.port))
+        except OSError:
+            sock.close()
+            raise
         sock.listen()
         sock.settimeout(0.5)  # lets the accept loop notice stop() promptly
         self._listen_sock = sock
