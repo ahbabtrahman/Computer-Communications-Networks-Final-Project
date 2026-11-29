@@ -61,6 +61,7 @@ Rules:
 ```bash
 python -m unittest                       # run all tests (from repo root)
 python -m unittest tests.test_tracker -v # one module
+python -m unittest tests.test_integration -v  # end-to-end: real tracker/peer processes
 python -m tracker.tracker --port 6881    # run the tracker
 
 # run peers (each in its own terminal); see python -m peer.node --help
@@ -77,6 +78,7 @@ On Windows use `python` (or `py`) in PowerShell.
 ## Conventions
 
 - Tests use `unittest` (stdlib), live in `tests/`, and bind servers to `127.0.0.1` port `0` (OS-assigned) so they never collide.
+- `tests/test_integration.py` runs the real command-line programs as child processes and kills them to simulate crashed peers; it matches their printed output, so keep CLI messages stable or update those tests with them.
 - Every server-side handler validates its input and replies with `ERROR <code>` instead of raising. One bad client must never crash a server.
 - Shared state in threaded servers is guarded by a lock; keep critical sections short and never do socket I/O while holding a lock.
 - Use `logging`, not `print`, in library code.
@@ -93,4 +95,4 @@ On Windows use `python` (or `py`) in PowerShell.
 - [x] Download client: rarest-first, parallel workers, retries, hash checks (`peer/client.py`)
 - [x] Peer process + command line: heartbeats, re-register, share/list/download (`peer/node.py`)
 - [x] GUI: connect, share, file list, download/cancel, progress bar, chunk grid, log (`gui/`)
-- [ ] End-to-end integration tests: normal download, peer disconnect mid-transfer, corrupted chunk
+- [x] End-to-end integration tests: normal download, peer disconnect mid-transfer, corrupted chunk, re-seeding, tracker timeouts

@@ -254,10 +254,16 @@ def format_event(event: dict) -> str | None:
     return None
 
 
+_print_lock = threading.Lock()
+
+
 def _print_event(event: dict) -> None:
+    # Called from several download/server threads at once. print() writes the text
+    # and the newline separately, so without the lock two lines can run together.
     line = format_event(event)
     if line:
-        print(line, flush=True)
+        with _print_lock:
+            print(line, flush=True)
 
 
 def _print_files(files: list[dict]) -> None:
