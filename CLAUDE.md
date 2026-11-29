@@ -38,12 +38,20 @@ Rules:
 - `peer.server.ChunkServer(provider, host, port, on_event=None, corrupt_chunks=())`
   - `provider` is any object with `has_chunk(file_id, index) -> bool`,
     `read_chunk(file_id, index) -> bytes`, `chunk_indices(file_id) -> iterable[int]`
-    (see `ChunkProvider` in `peer/server.py`). Jingyang's storage implements this.
+    (see `ChunkProvider` in `peer/server.py`). `peer.chunker.ChunkStore` implements this.
   - `on_event(dict)` is called on a server thread after each chunk is served. The GUI must
     marshal it to the Tk main loop (e.g. `queue.Queue` + `root.after` polling). Never touch Tk widgets from a worker thread.
   - `corrupt_chunks` flips a byte in those chunk indices. For the corrupted-chunk demo only.
 - Clients use `common.protocol.request(host, port, msg)` for one-shot requests, or
   `send_message` / `recv_message` on a persistent socket.
+- `peer.client.Downloader(store, tracker, peer_id, on_event=None, workers=4)`:
+  `download(file_id, out_path=None) -> Path` blocks until the file is verified and
+  reassembled; raises `DownloadError`. `cancel()` stops it from another thread.
+  Events: `start`, `peers`, `chunk_start`, `chunk_ok`, `chunk_failed` (`reason`), `complete`.
+- `peer.node.PeerNode(tracker, peer_id=None, ...)` is a whole peer (store + chunk server +
+  REGISTER/heartbeat/UNREGISTER). The GUI should drive this: `start()`, `share(path)`,
+  `list_files()`, `download(file_id)` (run it on a worker thread), `cancel_downloads()`,
+  `stop()`. Its `on_event` receives both chunk-server and download events.
 
 ## Commands
 
@@ -51,6 +59,12 @@ Rules:
 python -m unittest                       # run all tests (from repo root)
 python -m unittest tests.test_tracker -v # one module
 python -m tracker.tracker --port 6881    # run the tracker
+
+# run peers (each in its own terminal); see python -m peer.node --help
+python -m peer.node --tracker 127.0.0.1:6881 --share path/to/file   # seed a file
+python -m peer.node --tracker 127.0.0.1:6881 --list --exit          # list files
+python -m peer.node --tracker 127.0.0.1:6881 --download <id-prefix> # download, then seed
+python -m peer.node ... --share f --corrupt 0,1,2                    # corrupted-chunk demo
 ```
 
 Run everything from the repo root so `common`, `tracker`, `peer` import as packages.
@@ -71,8 +85,8 @@ On Windows use `python` (or `py`) in PowerShell.
 - [x] Threaded server base with connection cap and idle timeout
 - [x] Tracker: REGISTER, HEARTBEAT, UNREGISTER, PUBLISH, HAVE, LIST_FILES, GET_FILE_INFO, GET_PEERS, timeout reaping
 - [x] Peer chunk server: GET_CHUNK, GET_BITFIELD, BUSY limit, corruption injection, GUI event hook
-- [ ] Chunker + storage (Jingyang)
-- [ ] Download client (Jingyang)
-- [ ] GUI (Jingyang)
+- [x] Chunker + storage (`peer/chunker.py`)
+- [x] Download client: rarest-first, parallel workers, retries, hash checks (`peer/client.py`)
+- [x] Peer process + command line: heartbeats, re-register, share/list/download (`peer/node.py`)
+- [ ] GUI
 - [ ] End-to-end integration tests: normal download, peer disconnect mid-transfer, corrupted chunk
-- [ ] Stretch: UDP chunk path

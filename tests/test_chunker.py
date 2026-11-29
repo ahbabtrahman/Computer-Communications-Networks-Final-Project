@@ -144,6 +144,10 @@ class DownloadStoreTests(TempDirTest):
     def chunk(self, i):
         return self.data[i * CHUNK:(i + 1) * CHUNK]
 
+    def test_file_ids(self):
+        self.assertEqual(self.store.file_ids(), [self.fid])
+        self.assertEqual(ChunkStore(self.dir / "empty").file_ids(), [])
+
     def test_starts_empty(self):
         self.assertEqual(self.store.chunk_indices(self.fid), [])
         self.assertEqual(self.store.missing_chunks(self.fid), [0, 1, 2, 3])

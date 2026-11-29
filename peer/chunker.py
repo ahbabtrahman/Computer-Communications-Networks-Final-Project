@@ -157,6 +157,11 @@ class ChunkStore:
 
     # ---- queries ----
 
+    def file_ids(self) -> list[str]:
+        """Every file this store knows about (seeded or being downloaded)."""
+        with self._lock:
+            return list(self._files)
+
     def meta(self, file_id: str) -> FileMeta | None:
         with self._lock:
             entry = self._files.get(file_id)
