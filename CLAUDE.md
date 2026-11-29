@@ -52,6 +52,9 @@ Rules:
   REGISTER/heartbeat/UNREGISTER). The GUI should drive this: `start()`, `share(path)`,
   `list_files()`, `download(file_id)` (run it on a worker thread), `cancel_downloads()`,
   `stop()`. Its `on_event` receives both chunk-server and download events.
+- GUI (`gui/`): `tasks.TaskRunner` runs blocking calls on worker threads and queues
+  results/events; `app.App` drains the queue every 100 ms with `root.after`;
+  `model.TransferState` turns events into what is drawn (testable without Tk).
 
 ## Commands
 
@@ -65,6 +68,7 @@ python -m peer.node --tracker 127.0.0.1:6881 --share path/to/file   # seed a fil
 python -m peer.node --tracker 127.0.0.1:6881 --list --exit          # list files
 python -m peer.node --tracker 127.0.0.1:6881 --download <id-prefix> # download, then seed
 python -m peer.node ... --share f --corrupt 0,1,2                    # corrupted-chunk demo
+python -m gui.app --tracker 127.0.0.1:6881                          # GUI peer
 ```
 
 Run everything from the repo root so `common`, `tracker`, `peer` import as packages.
@@ -88,5 +92,5 @@ On Windows use `python` (or `py`) in PowerShell.
 - [x] Chunker + storage (`peer/chunker.py`)
 - [x] Download client: rarest-first, parallel workers, retries, hash checks (`peer/client.py`)
 - [x] Peer process + command line: heartbeats, re-register, share/list/download (`peer/node.py`)
-- [ ] GUI
+- [x] GUI: connect, share, file list, download/cancel, progress bar, chunk grid, log (`gui/`)
 - [ ] End-to-end integration tests: normal download, peer disconnect mid-transfer, corrupted chunk

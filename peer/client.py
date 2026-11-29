@@ -97,9 +97,10 @@ class Downloader:
             self._file_id = file_id
             self._missing = set(self.store.missing_chunks(file_id))
         total = meta.num_chunks
+        have = sorted(set(range(total)) - self._missing)
         self._emit({"event": "start", "file_id": file_id, "name": meta.name,
                     "size": meta.size, "num_chunks": total,
-                    "held": total - len(self._missing)})
+                    "held": len(have), "have": have})
 
         threads = [threading.Thread(target=self._worker, name=f"download-{i}", daemon=True)
                    for i in range(self.workers)]
