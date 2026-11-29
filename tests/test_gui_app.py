@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 from gui.app import App
+from gui.model import DONE
+from peer.node import PeerNode
 from tracker.tracker import Tracker
 
 
@@ -108,6 +110,80 @@ class SharingTests(GuiTestCase):
         self.assertEqual(row[0], "notes.txt")
         self.assertEqual(str(row[4]), "1")  # one seeder: us
         self.assertIn("sharing notes.txt", self.log_text())
+
+
+class DownloadTests(GuiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.data = bytes(i % 251 for i in range(20 * 1000 - 77))
+        self.src = self.dir / "talk.mp4"
+        self.src.write_bytes(self.data)
+
+    def seeder(self, name, **kwargs):
+        host, port = self.addr.split(":")
+        node = PeerNode((host, int(port)), peer_id=name, host="127.0.0.1",
+                        download_dir=self.dir / name, **kwargs)
+        node.start()
+        self.addCleanup(node.stop)
+        return node.share(self.src, chunk_size=1000)  # 20 chunks
+
+    def start_download(self, file_id):
+        self.connect()
+        self.app.refresh_files()
+        self.pump(lambda: file_id in self.app.files)
+        self.app.tree.selection_set(file_id)
+        self.root.update()
+        self.assertEqual(str(self.app.download_btn.cget("state")), "normal")
+        self.app.download()
+
+    def test_download_fills_grid_and_progress(self):
+        meta = self.seeder("seed")
+        self.start_download(meta.file_id)
+        self.assertEqual(str(self.app.cancel_btn.cget("state")), "normal")
+        self.pump(lambda: "download" not in self.app._busy)
+
+        self.assertEqual((self.dir / "dl" / "talk.mp4").read_bytes(), self.data)
+        self.assertEqual(self.app.state.chunks, [DONE] * 20)
+        self.assertEqual(float(self.app.progress.cget("value")), 1.0)
+        self.assertIn("20/20 chunks", self.app.transfer_var.get())
+        self.assertIn("complete", self.app.transfer_var.get())
+        self.assertEqual(len(self.app.grid_canvas.find_all()), 20)
+        self.assertIn("saved to", self.log_text())
+        self.assertEqual(str(self.app.cancel_btn.cget("state")), "disabled")
+
+    def test_corrupted_chunks_shown_and_recovered(self):
+        self.seeder("liar", corrupt_chunks=range(20))
+        meta = self.seeder("honest")
+        self.start_download(meta.file_id)
+        self.pump(lambda: "download" not in self.app._busy)
+        self.assertEqual((self.dir / "dl" / "talk.mp4").read_bytes(), self.data)
+        self.assertGreater(self.app.state.failures, 0)
+        self.assertIn("FAILED (hash_mismatch)", self.log_text())
+
+    def test_cancel(self):
+        meta = self.seeder("liar", corrupt_chunks=range(20))  # can never finish
+        self.start_download(meta.file_id)
+        self.pump(lambda: self.app.state.failures > 0)
+        self.app.cancel_download()
+        self.pump(lambda: "download" not in self.app._busy)
+        self.assertIn("cancelled", self.log_text())
+        self.assertIn("cancelled or failed", self.app.transfer_var.get())
+
+    def test_uploads_are_counted(self):
+        # The GUI peer shares; another peer downloads from it.
+        self.connect()
+        self.app.share(str(self.src))
+        self.pump(lambda: self.app.files)
+        [file_id] = self.app.files
+        host, port = self.addr.split(":")
+        leech = PeerNode((host, int(port)), peer_id="leech", host="127.0.0.1",
+                         download_dir=self.dir / "leech")
+        leech.start()
+        self.addCleanup(leech.stop)
+        leech.download(file_id)
+        self.pump(lambda: self.app.state.uploaded_chunks >= 1)
+        n = self.app.state.uploaded_chunks
+        self.assertIn(f"Uploaded: {n} chunks", self.app.upload_var.get())
 
 
 if __name__ == "__main__":

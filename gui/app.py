@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from common import protocol as P
-from gui.model import TransferState, human_size
+from gui.model import ACTIVE, DONE, FAILED, MISSING, TransferState, human_size
 from gui.tasks import TaskRunner
 from peer.node import PeerNode, format_event, parse_address, parse_indices
 
@@ -23,6 +23,9 @@ log = logging.getLogger("gui.app")
 class App:
     POLL_MS = 100
     REFRESH_MS = 5000  # re-list the tracker's files while connected
+    CELL, GAP = 16, 3  # chunk grid square size and spacing, in pixels
+    MAX_GRID_ROWS = 8  # squares shrink so big files still fit in this many rows
+    COLORS = {MISSING: "#d0d3d4", ACTIVE: "#f5b041", DONE: "#27ae60", FAILED: "#e74c3c"}
 
     def __init__(self, root: tk.Tk, tracker: str = f"127.0.0.1:{P.DEFAULT_TRACKER_PORT}",
                  download_dir: str = "downloads"):
@@ -97,8 +100,33 @@ class App:
         self.refresh_btn.pack(side="left", padx=6)
         self.file_buttons = buttons
 
-        self.transfer_frame = ttk.LabelFrame(self.root, text="Transfer")
-        self.transfer_frame.grid(row=2, column=0, sticky="ew", **pad)
+        self.download_btn = ttk.Button(buttons, text="Download selected", command=self.download)
+        self.download_btn.pack(side="left")
+        self.cancel_btn = ttk.Button(buttons, text="Cancel download", command=self.cancel_download)
+        self.cancel_btn.pack(side="left", padx=6)
+
+        transfer = ttk.LabelFrame(self.root, text="Transfer")
+        transfer.grid(row=2, column=0, sticky="ew", **pad)
+        transfer.columnconfigure(0, weight=1)
+        self.transfer_var = tk.StringVar(value="No download yet")
+        ttk.Label(transfer, textvariable=self.transfer_var).grid(
+            row=0, column=0, sticky="w", padx=6, pady=(4, 0))
+        self.upload_var = tk.StringVar(value="Uploaded: 0 chunks")
+        ttk.Label(transfer, textvariable=self.upload_var).grid(
+            row=0, column=1, sticky="e", padx=6, pady=(4, 0))
+        self.progress = ttk.Progressbar(transfer, maximum=1.0)
+        self.progress.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=4)
+        self.grid_canvas = tk.Canvas(transfer, height=self.CELL + 4, highlightthickness=0)
+        self.grid_canvas.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6)
+        self.grid_canvas.bind("<Configure>", lambda e: self._draw_grid())
+        legend = ttk.Frame(transfer)
+        legend.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(2, 6))
+        for state, label in ((MISSING, "missing"), (ACTIVE, "downloading"),
+                             (DONE, "verified"), (FAILED, "failed, retrying")):
+            swatch = tk.Canvas(legend, width=12, height=12, highlightthickness=0)
+            swatch.create_rectangle(0, 0, 12, 12, fill=self.COLORS[state], outline="")
+            swatch.pack(side="left", padx=(0, 3))
+            ttk.Label(legend, text=label).pack(side="left", padx=(0, 12))
 
         logs = ttk.LabelFrame(self.root, text="Log")
         logs.grid(row=3, column=0, sticky="nsew", **pad)
@@ -155,6 +183,18 @@ class App:
         if self.node is not None and "list" not in self._busy:
             self._run("list", self.node.list_files)
 
+    def download(self, file_id: str | None = None) -> None:
+        file_id = file_id or self.selected_file_id()
+        if self.node is None or not file_id or "download" in self._busy:
+            return
+        name = self.files.get(file_id, {}).get("name", file_id[:16])
+        self._log(f"starting download of {name}")
+        self._run("download", self.node.download, file_id)
+
+    def cancel_download(self) -> None:
+        if self.node is not None and "download" in self._busy:
+            self.node.cancel_downloads()
+
     def close(self) -> None:
         """Window closed: stop the peer (unregisters from the tracker) and exit."""
         for after_id in self._after_ids.values():
@@ -169,15 +209,18 @@ class App:
     # ---- results from worker threads (main thread) ----
 
     def _poll(self) -> None:
+        changed = False
         for kind, name, value in self.tasks.drain():
             if kind == "event":
-                self._on_event(value)
+                changed |= self._on_event(value)
             else:
                 self._busy.discard(name)
                 if kind == "error":
                     self._on_error(name, value)
                 else:
                     self._on_done(name, value)
+        if changed:  # redraw once per poll, not once per event
+            self._show_transfer()
         self._update_controls()
         self._schedule("poll", self.POLL_MS, self._poll)
 
@@ -203,6 +246,9 @@ class App:
             self.refresh_files()
         elif name == "list":
             self._show_files(result)
+        elif name == "download":
+            self._log(f"saved to {result}")
+            self.refresh_files()
 
     def _on_error(self, name: str, error: Exception) -> None:
         if name in ("connect", "disconnect"):
@@ -210,12 +256,48 @@ class App:
             self.status_var.set("Not connected")
             self._cancel("refresh")
         self._error(f"{name} failed: {error}")
+        if name == "download":
+            self._show_transfer()  # status line: cancelled or failed
 
-    def _on_event(self, event: dict) -> None:
+    def _on_event(self, event: dict) -> bool:
         line = format_event(event)
         if line:
             self._log(line.strip(), error=event.get("event") == "chunk_failed")
-        self.state.apply(event)
+        return self.state.apply(event)
+
+    def _show_transfer(self) -> None:
+        s = self.state
+        if s.file_id is not None:
+            status = ("complete" if s.complete_path else
+                      "cancelled or failed" if "download" not in self._busy else "downloading")
+            self.transfer_var.set(
+                f"{s.name}: {s.done_count}/{s.num_chunks} chunks ({human_size(s.size)}), "
+                f"{s.failures} failed attempts, {s.peer_count} peers - {status}")
+            self.progress.configure(value=s.fraction)
+        self.upload_var.set(f"Uploaded: {s.uploaded_chunks} chunks "
+                            f"({human_size(s.uploaded_bytes)})")
+        self._draw_grid()
+
+    def _draw_grid(self) -> None:
+        """One square per chunk, coloured by state. Squares shrink for big files."""
+        canvas, chunks = self.grid_canvas, self.state.chunks
+        canvas.delete("all")
+        if not chunks:
+            return
+        width = max(canvas.winfo_width(), 100)
+        cell, gap = self.CELL, self.GAP
+        while cell > 4:
+            per_row = max(1, (width + gap) // (cell + gap))
+            if -(-len(chunks) // per_row) <= self.MAX_GRID_ROWS:
+                break
+            cell, gap = cell - 2, max(1, gap - 1)
+        per_row = max(1, (width + gap) // (cell + gap))
+        rows = -(-len(chunks) // per_row)
+        canvas.configure(height=rows * (cell + gap))
+        for i, state in enumerate(chunks):
+            x, y = (i % per_row) * (cell + gap), (i // per_row) * (cell + gap)
+            canvas.create_rectangle(x, y, x + cell, y + cell, fill=self.COLORS[state],
+                                    outline="")
 
     # ---- helpers ----
 
@@ -262,6 +344,10 @@ class App:
         ready = "normal" if connected and not changing else "disabled"
         self.share_btn.configure(state=ready)
         self.refresh_btn.configure(state=ready)
+        downloading = "download" in self._busy
+        can_download = ready == "normal" and not downloading and self.selected_file_id()
+        self.download_btn.configure(state="normal" if can_download else "disabled")
+        self.cancel_btn.configure(state="normal" if downloading else "disabled")
 
     def _log(self, line: str, error: bool = False) -> None:
         self.log_text.configure(state="normal")
