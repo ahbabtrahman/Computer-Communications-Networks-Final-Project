@@ -170,5 +170,28 @@ class NormalDownloadTests(IntegrationTestCase):
         self.assertIn("no file on the tracker matches", p.output)
 
 
+class CorruptedChunkTests(IntegrationTestCase):
+    def test_corrupted_chunks_rejected_and_refetched(self):
+        src = self.make_file("video.mp4", 8 * CHUNK)
+        liar, file_id = self.seeder("liar", src, "--corrupt", "0,1,2,3,4,5,6,7")
+        self.seeder("honest", src)
+        p = self.download("leech", file_id)
+
+        self.assertEqual((self.dir / "leech" / "video.mp4").read_bytes(), src.read_bytes())
+        self.assertIn("from liar FAILED (hash_mismatch)", p.output)
+        # Every stored chunk came from the honest peer; none from the liar.
+        self.assertEqual(self.chunk_sources(p), ["honest"] * 8)
+        liar.wait_for(r"sending deliberately corrupted chunk")  # the liar really sent data
+
+    def test_partial_corruption_still_uses_the_liars_good_chunks(self):
+        src = self.make_file("video.mp4", 8 * CHUNK)
+        _, file_id = self.seeder("liar", src, "--corrupt", "0")
+        self.seeder("honest", src)
+        p = self.download("leech", file_id)
+        self.assertEqual((self.dir / "leech" / "video.mp4").read_bytes(), src.read_bytes())
+        sources = re.findall(r"chunk (\d+) from (\S+)$", p.output, re.M)
+        self.assertNotIn(("0", "liar"), sources)
+
+
 if __name__ == "__main__":
     unittest.main()
