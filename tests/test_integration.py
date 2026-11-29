@@ -255,6 +255,35 @@ class PeerDisconnectTests(IntegrationTestCase):
         self.assertEqual(oks, ["first"] * 4 + ["second"] * 6)
 
 
+class ReseedingTests(IntegrationTestCase):
+    def test_downloader_becomes_seeder_after_original_leaves(self):
+        src = self.make_file("course-notes.zip", 7 * CHUNK + 99)
+        original, file_id = self.seeder("original", src)
+
+        # Download without --exit: the peer keeps running and seeds what it got.
+        middle = self.peer("middle", "--download", file_id[:12])
+        middle.wait_for(r"download complete")
+        middle.wait_for(r"seeding")
+        original.kill()
+
+        late = self.download("late", file_id)
+        self.assertEqual((self.dir / "late" / "course-notes.zip").read_bytes(), src.read_bytes())
+        self.assertEqual(self.chunk_sources(late), ["middle"] * 8)
+        middle.wait_for(r"served chunk 7 to ")
+
+    def test_chunks_spread_through_a_chain_of_peers(self):
+        # Each new peer can download from every peer that finished before it.
+        src = self.make_file("big.iso", 16 * CHUNK)
+        _, file_id = self.seeder("p0", src)
+        for i in range(1, 4):
+            p = self.peer(f"p{i}", "--download", file_id[:12])
+            p.wait_for(r"seeding")
+            self.assertEqual((self.dir / f"p{i}" / "big.iso").read_bytes(), src.read_bytes())
+        [entry] = self.tracker_request({"type": P.LIST_FILES})["files"]
+        self.assertEqual((entry["peers"], entry["seeders"]), (4, 4))
+        self.assertGreaterEqual(len(set(self.chunk_sources(p))), 2)  # p3 used several
+
+
 class TrackerReapingTests(IntegrationTestCase):
     peer_timeout = 1.5  # peers heartbeat every 0.5 s
 
