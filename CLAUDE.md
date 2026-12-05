@@ -96,3 +96,5 @@ On Windows use `python` (or `py`) in PowerShell.
 - [x] Peer process + command line: heartbeats, re-register, share/list/download (`peer/node.py`)
 - [x] GUI: connect, share, file list, download/cancel, progress bar, chunk grid, log (`gui/`)
 - [x] End-to-end integration tests: normal download, peer disconnect mid-transfer, corrupted chunk, re-seeding, tracker timeouts
+- [x] README (setup, one-machine and LAN usage, design, tests) and DEMO.md (demo run sheet + fallback)
+- [ ] Final report, demo rehearsal on two laptops, fallback screen recording

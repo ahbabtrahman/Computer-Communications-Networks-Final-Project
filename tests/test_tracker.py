@@ -182,5 +182,26 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(len(self.tracker.peers), 30)
 
 
+class PortTests(unittest.TestCase):
+    def test_second_tracker_on_same_port_fails(self):
+        first = Tracker("127.0.0.1", 0)
+        port = first.start()
+        self.addCleanup(first.stop)
+        with self.assertRaises(OSError):
+            Tracker("127.0.0.1", port).start()
+        # The first tracker is unaffected.
+        reply, _ = P.request("127.0.0.1", port, {"type": P.LIST_FILES})
+        self.assertEqual(reply["type"], P.FILES)
+
+    def test_restart_on_same_port(self):
+        first = Tracker("127.0.0.1", 0)
+        port = first.start()
+        P.request("127.0.0.1", port, {"type": P.LIST_FILES})  # leave a closed connection behind
+        first.stop()
+        second = Tracker("127.0.0.1", port)
+        self.assertEqual(second.start(), port)
+        self.addCleanup(second.stop)
+
+
 if __name__ == "__main__":
     unittest.main()
