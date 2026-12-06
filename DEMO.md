@@ -105,6 +105,17 @@ python -m peer.node --tracker 127.0.0.1:6881 --peer-id carol --download-dir down
 python -c "import filecmp; print(filecmp.cmp('shared/small.bin', 'downloads/carol/small.bin', shallow=False))"
 ```
 
+With two laptops the original and the copy are on different computers, so compare
+their SHA-256 hashes instead. Run this on laptop A for `shared/small.bin` and on
+laptop B for `downloads/carol/small.bin`; both print the same value, which is also the
+file ID:
+
+```bash
+python -c "import hashlib, sys; h = hashlib.sha256(); f = open(sys.argv[1], 'rb'); [h.update(b) for b in iter(lambda: f.read(1 << 20), b'')]; print(h.hexdigest())" shared/small.bin
+```
+
+(On Windows, `certutil -hashfile shared\small.bin SHA256` prints the same hash.)
+
 **Say:** carol keeps running as a seeder. Run the `--list` command in terminal 3:
 `peers` and `seeders` are now both 2. Stop carol with Ctrl+C before moving on.
 
@@ -132,7 +143,7 @@ python -m peer.node --tracker 127.0.0.1:6881 --peer-id dave --download-dir downl
 chunks, press **Ctrl+C in terminal 2** (or close that window to simulate a crash).
 
 **Show:** from then on every chunk comes `from bob` (chunks that were in flight from
-alice may show as `FAILED (down)` and are fetched again). The download still completes; check it with `filecmp` as above
+alice may show as `FAILED (down)` and are fetched again). The download still completes; check it with `filecmp` (or the hashes) as above
 (using `big.bin` and `downloads/dave/big.bin`).
 
 **Say:** if a peer crashes instead of quitting, the tracker drops it after 30 seconds
@@ -156,7 +167,7 @@ python -m peer.node --tracker 127.0.0.1:6881 --peer-id erin --download-dir downl
 
 **Show:** alice's terminal warns `sending deliberately corrupted chunk N`. Erin's output
 shows `chunk N from alice FAILED (hash_mismatch)`, then the same chunk `from bob`. The
-`filecmp` check prints `True`.
+`filecmp` check prints `True` (two laptops: the hashes match).
 
 ## Scenario 4: the GUI (2 min)
 
