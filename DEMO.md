@@ -22,9 +22,12 @@ of the demo files (see also "Running across two computers" in the [README](READM
   ```
 
   `small.bin` (20 MB, 80 chunks) downloads instantly. `big.bin` (500 MB, 2000 chunks)
-  takes about 15 seconds on one computer and longer over Wi-Fi, which leaves time to
-  stop a seeder in the middle of the transfer.
-- [ ] Old downloads removed so every download starts from zero: delete the `downloads/` folder
+  takes about 15 seconds on one computer, which leaves time to stop a seeder in the
+  middle of the transfer. Over Wi-Fi or a phone hotspot it can take a minute or more;
+  for two laptops a 150 MB `big.bin` is enough (change `range(500)` to `range(150)`).
+- [ ] Old downloads removed so every download starts from zero: delete the `downloads/` folder.
+      With two laptops, do this **before** giving bob his copies, since they are saved
+      in `downloads/bob`
 - [ ] Two laptops: both on the same network (phone hotspot recommended), Python allowed
       through the firewall, and a test download done once in each direction
 - [ ] Four terminals open in the repository root, font size large enough to read from the back
