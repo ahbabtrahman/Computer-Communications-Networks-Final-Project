@@ -3,14 +3,17 @@
 A run sheet for the live demo: what to prepare, what to type, what the audience
 should see, and what to do if something goes wrong. About 8 minutes.
 
-Commands are written for one computer (`127.0.0.1`). For two laptops, start the
-tracker on laptop A and replace `127.0.0.1` everywhere with laptop A's IP address
-(see "Running across two computers" in the [README](README.md)).
+Commands are written for one computer (`127.0.0.1`). For two laptops, read
+[Two laptops](#two-laptops) first: the tracker runs on laptop A, every command uses
+laptop A's IP address instead of `127.0.0.1`, and both seeders need identical copies
+of the demo files (see also "Running across two computers" in the [README](README.md)).
 
 ## Before the demo
 
 - [ ] `git pull` on every laptop used, then `python -m unittest` passes (about a minute)
-- [ ] Demo files created (they are git-ignored, so each laptop makes its own):
+- [ ] Demo files created (they are git-ignored). With two laptops, create them on
+      **laptop A only** and give bob a copy as described in
+      [Two laptops](#two-laptops); files made separately on each laptop are random and differ.
 
   ```bash
   mkdir shared            # skip if it already exists
@@ -35,6 +38,46 @@ tracker on laptop A and replace `127.0.0.1` everywhere with laptop A's IP addres
 | 2 | seeder `alice` |
 | 3 | seeder `bob` |
 | 4 | downloader (command line), then the GUI |
+
+## Two laptops
+
+Laptop A runs the tracker and alice; laptop B runs bob, the downloaders and the GUI,
+so every download crosses the network.
+
+| | Laptop A | Laptop B |
+|---|---|---|
+| Whole demo | terminal 1 tracker, terminal 2 alice | terminal 3 bob |
+| Scenario 1 | alice seeds `small.bin` | terminal 4: carol downloads |
+| Scenario 2 | alice seeds `big.bin`; press Ctrl+C partway | terminal 4: dave downloads from alice and bob |
+| Scenario 3 | alice seeds `small.bin` with `--corrupt` | terminal 4: erin downloads |
+| Scenario 4 | (alice keeps running) | terminal 4: the GUI |
+
+1. Run `ipconfig` on laptop A and note its IPv4 address. In every command on **both**
+   laptops, replace `127.0.0.1` with that address.
+2. Create `small.bin` and `big.bin` on laptop A only (commands above).
+3. **Give bob identical copies.** Both seeders must share the exact same file, or the
+   tracker sees two different files. The simplest way is to let bob download them from
+   alice before the demo. Start the tracker, then alice sharing both files on laptop A:
+
+   ```bash
+   # Laptop A, terminal 2
+   python -m peer.node --tracker <A's IP>:6881 --peer-id alice --share shared/small.bin --share shared/big.bin
+   ```
+
+   Then on laptop B, run bob **without** `--exit` and leave it running for the whole demo.
+   After the download, bob seeds both files:
+
+   ```bash
+   # Laptop B, terminal 3
+   python -m peer.node --tracker <A's IP>:6881 --peer-id bob --download-dir downloads/bob --download <small.bin id prefix> --download <big.bin id prefix>
+   ```
+
+   (Copying the two files to laptop B on a USB stick and sharing them with `--share`
+   works too.)
+4. Because bob already seeds both files, skip the "stop bob" and "start bob" steps in
+   the scenarios below. In scenario 1, carol's chunks then come from both alice and bob,
+   and `--list` shows 3 seeders (alice, bob and carol). To show a download from alice
+   alone, run scenario 1 before giving bob his copies, for example as part of step 3.
 
 ## Scenario 1: normal download (2 min)
 
